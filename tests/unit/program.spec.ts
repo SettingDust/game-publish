@@ -158,6 +158,18 @@ describe("collectMissingFiles", () => {
         expect(collectMissingFiles(input)).toEqual([]);
     });
 
+    test.each([{ serverFiles: [] }, { serverFiles: emptyFiles([]) }])("allows an empty optional CurseForge server file list %#", ({ serverFiles }) => {
+        const input = createInput({
+            curseforge: {
+                token: SecureString.from("curseforge-token"),
+                files: [FileInfo.of("curse.zip")],
+                serverFiles,
+            },
+        });
+
+        expect(collectMissingFiles(input)).toEqual([]);
+    });
+
     test("reports the CurseForge server files when they are explicitly provided but empty", () => {
         const input = createInput({
             curseforge: {

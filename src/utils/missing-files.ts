@@ -34,7 +34,8 @@ export function collectMissingFiles(input: McPublishInput): string[] {
         const parameterName = platformFiles === undefined ? "files" : `${platform}-files`;
 
         const groups: Array<[string, FileInfo[] | undefined]> = [[parameterName, files]];
-        if (platform === PlatformType.CURSEFORGE && merged.serverFiles !== undefined) {
+        if (platform === PlatformType.CURSEFORGE && merged.serverFiles !== undefined
+            && (merged.serverFiles.length > 0 || getFilePatterns(merged.serverFiles).length > 0)) {
             groups.push(["curseforge-server-files", merged.serverFiles]);
         }
 
