@@ -1,7 +1,7 @@
 import { McPublishInput } from "@/action";
 import { FileInfo, findFilesSync } from "@/utils/io";
 import { collectMissingFiles } from "@/utils/missing-files";
-import { collectGitHubFiles, resolvePlatformFiles } from "@/utils/platform-files";
+import { collectGitHubFiles, resolvePlatformFiles, validateCurseForgeRecovery } from "@/utils/platform-files";
 import { PlatformType } from "@/platforms";
 import { SecureString } from "@/utils/security";
 
@@ -27,6 +27,22 @@ function createInput(overrides: Partial<McPublishInput> = {}): McPublishInput {
         ...overrides,
     } as McPublishInput;
 }
+
+describe("validateCurseForgeRecovery", () => {
+    test("does not reuse global files for recovery", () => {
+        const cf = { ...createInput().curseforge, files: undefined };
+        expect(() => validateCurseForgeRecovery(cf)).not.toThrow();
+        expect(() => validateCurseForgeRecovery({ ...cf, parentFileId: "42" })).toThrow("curseforge-files");
+    });
+
+    test.each(["", "0", "-2", "3e4", "1.5", "9007199254740992"])("rejects invalid ID %s", parentFileId => {
+        expect(() => validateCurseForgeRecovery({ ...createInput().curseforge, parentFileId })).toThrow("positive integer");
+    });
+
+    test("accepts explicit attachments", () => {
+        expect(() => validateCurseForgeRecovery({ ...createInput().curseforge, parentFileId: "42" })).not.toThrow();
+    });
+});
 
 describe("resolvePlatformFiles", () => {
     test("uses platform-specific files when provided", () => {

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import mockFs from "mock-fs";
 import { createFakeFetch } from "../../../utils/fetch-utils";
@@ -245,6 +245,118 @@ describe("CurseForgeUploadApiClient", () => {
     });
 
     describe("createVersion", () => {
+        test("starts all nine attachments before any completes and reports them in input order", async () => {
+            const pending: (() => void)[] = [];
+            const progress = jest.fn();
+            const files = ["main.jar", ...Array.from({ length: 9 }, (_, i) => `attachment-${i}.jar`)];
+            for (const file of files) {
+                writeFileSync(file, file);
+            }
+            const metadata: CurseForgeVersionInitMetadata[] = [];
+            const api = new CurseForgeUploadApiClient({
+                token: "token",
+                fetch: (url, request) => {
+                    if (!String(url).endsWith("/upload-file")) {
+                        return CURSEFORGE_FETCH(url, request);
+                    }
+                    const form = request.body as FormData;
+                    metadata.push(JSON.parse(form.get("metadata") as string));
+                    const id = 100 + metadata.length;
+                    if (id === 101) {
+                        return Promise.resolve(HttpResponse.json({ id }));
+                    }
+                    return new Promise<HttpResponse>(resolveUpload => {
+                        pending.push(() => resolveUpload(HttpResponse.json({ id })));
+                        if (pending.length === 9) {
+                            setImmediate(() => pending.reverse().forEach(finish => finish()));
+                        }
+                    });
+                },
+            });
+            const report = await api.createVersion({ project_id: 1, game_versions: ["1.19"], loaders: ["fabric"], files }, progress);
+            expect(progress.mock.calls.map(([file]) => file.id)).toEqual([101, 110, 109, 108, 107, 106, 105, 104, 103, 102]);
+            expect(report.files.map(file => file.name)).toEqual(files);
+            expect(metadata.map(item => item.parentFileID)).toEqual([undefined, ...Array(9).fill(101)]);
+            expect(metadata.slice(1).every(item => !item.gameVersions && !item.relations)).toBe(true);
+        });
+
+        test.each([1, 3])("requires all files after %i attachment parent rejections without replaying the main", async failures => {
+            const progress = jest.fn();
+            let calls = 0;
+            let rejected = 0;
+            const api = new CurseForgeUploadApiClient({
+                token: "token",
+                fetch: (url, request) => {
+                    if (!String(url).endsWith("/upload-file")) {
+                        return CURSEFORGE_FETCH(url, request);
+                    }
+                    ++calls;
+                    const form = request.body as FormData;
+                    if (form.get("file")?.["name"] === FILES[1] && rejected++ < failures) {
+                        return Promise.resolve(HttpResponse.json({ errorCode: 1012, errorMessage: "Invalid parentFileID" }, { status: 400 }));
+                    }
+                    return CURSEFORGE_FETCH(url, request);
+                },
+            });
+            const result = api.createVersion({
+                project_id: 1, name: DB.files[0].name, game_versions: ["1.19"], loaders: ["fabric"], files: FILES.slice(0, 3),
+            }, progress);
+            if (failures === 3) {
+                await expect(result).rejects.toThrow("Partial CurseForge upload (parent 1). 2/3 confirmed uploads. Failed: mods.toml");
+                expect(progress.mock.calls.map(([file]) => file.id)).toEqual([1, 3]);
+            } else {
+                const report = await result;
+                expect(report.files.map(file => file.id)).toEqual([1, 2, 3]);
+            }
+            expect(calls).toBe(3 + Math.min(failures, 2));
+            expect(UPLOADED_METADATA.map(file => file.parentFileID)).toEqual(failures === 1 ? [undefined, 1, 1] : [undefined, 1]);
+        }, 10000);
+
+        test("preserves the confirmed main ID and stops batch retry on attachment failure", async () => {
+            const failure = Object.assign(new Error("attachment unavailable"), { isSoft: true });
+            const upload = jest.fn().mockResolvedValueOnce(HttpResponse.json(DB.files[0])).mockRejectedValue(failure);
+            const api = new CurseForgeUploadApiClient({
+                token: "token",
+                fetch: (url, request) => String(url).endsWith("/upload-file") ? upload() : CURSEFORGE_FETCH(url, request),
+            });
+            const progress = jest.fn();
+            const result = api.createVersion({ project_id: 1, files: FILES.slice(0, 3) }, progress);
+            await expect(result).rejects.toThrow("Partial CurseForge upload (parent 1)");
+            await expect(result).rejects.not.toHaveProperty("isSoft", true);
+            expect(progress).toHaveBeenCalledTimes(1);
+            expect(progress.mock.calls[0][0]).toMatchObject({ id: 1, project_id: 1, name: FILES[0] });
+            expect(upload).toHaveBeenCalledTimes(3);
+            await expect(result).rejects.toThrow(/mods.toml.*quilt.mod.json/);
+        });
+
+        test.each([1, 2])("rejects an attachment reusing file ID %i", async id => {
+            const upload = jest.fn().mockResolvedValueOnce(HttpResponse.json({ id: 2 })).mockResolvedValueOnce(HttpResponse.json({ id }));
+            const api = new CurseForgeUploadApiClient({ fetch: upload, token: "token" });
+            await expect(api.createVersion({ project_id: 1, parent_file_id: 1, files: FILES.slice(1, 3) }))
+                .rejects.toThrow(`Duplicate CurseForge file ID ${id}`);
+        });
+
+        test("attaches every selected file to the existing primary without uploading it", async () => {
+            const api = new CurseForgeUploadApiClient({ fetch: CURSEFORGE_FETCH, token: "token" });
+            const progress = jest.fn();
+            const report = await api.createVersion({
+                project_id: 1, parent_file_id: 1, files: FILES.slice(1, 3),
+            }, progress);
+
+            expect(UPLOADED_METADATA.map(x => x.parentFileID)).toEqual([1, 1]);
+            expect(UPLOADED_METADATA.every(x => !x.gameVersions && !x.relations)).toBe(true);
+            expect(report.id).toBe(1);
+            expect(report.files.map(x => x.id)).toEqual([2, 3]);
+            expect(progress.mock.calls.map(([file]) => file.id)).toEqual([2, 3]);
+        });
+
+        test.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])("rejects invalid parent %s before upload", async parent => {
+            const api = new CurseForgeUploadApiClient({ fetch: CURSEFORGE_FETCH, token: "token" });
+            await expect(api.createVersion({ project_id: 1, parent_file_id: parent, files: FILES.slice(1) }))
+                .rejects.toThrow("Invalid CurseForge parent file ID");
+            expect(UPLOADED_METADATA).toHaveLength(0);
+        });
+
         test("creates a new mod version", async () => {
             const api = new CurseForgeUploadApiClient({ fetch: CURSEFORGE_FETCH, token: "token" });
 
