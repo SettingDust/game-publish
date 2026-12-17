@@ -81,6 +81,12 @@ inputs:
     description: The unique identifier of your CurseForge project.
     required: false
     default: ${undefined}
+  curseforge-parent-file-id:
+    type: string
+    description: Existing CurseForge main file ID. Upload only the explicit
+      curseforge-files as attachments; never create a main file.
+    required: false
+    default: ${undefined}
   curseforge-token:
     type: utils.security.SecureString
     description: Your CurseForge API token.

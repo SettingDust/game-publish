@@ -10,7 +10,7 @@ import { ENVIRONMENT } from "@/utils/environment";
 import { ArgumentError, ArgumentNullError, ErrorBuilder, FailMode, FileNotFoundError } from "@/utils/errors";
 import { getFilePatterns } from "@/utils/io";
 import { collectMissingFiles } from "@/utils/missing-files";
-import { collectGitHubFiles, resolvePlatformFiles } from "@/utils/platform-files";
+import { collectGitHubFiles, resolvePlatformFiles, validateCurseForgeRecovery } from "@/utils/platform-files";
 import { Logger, getDefaultLogger } from "@/utils/logging";
 import { $i } from "@/utils/collections";
 import { DYNAMIC_MODULE_LOADER } from "@/utils/reflection";
@@ -68,6 +68,8 @@ async function publish(action: Action, githubContext: GitHubContext, logger: Log
     const errors = new ErrorBuilder(logger);
     const processedPlatforms = [] as PlatformType[];
     const published = new Map<PlatformType, { uploader: PlatformUploader<GenericPlatformUploadRequest, unknown>; report: unknown }>();
+
+    validateCurseForgeRecovery(action.input.curseforge);
 
     const missingFiles = collectMissingFiles(action.input);
     if (missingFiles.length > 0) {

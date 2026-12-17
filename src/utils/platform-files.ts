@@ -2,6 +2,18 @@ import { McPublishInput } from "@/action";
 import { PlatformType } from "@/platforms";
 import { FileInfo, fileEquals } from "@/utils/io";
 
+/** Never turn global release globs into attachments by accident. */
+export function validateCurseForgeRecovery(cf: McPublishInput["curseforge"]): void {
+    if (cf?.parentFileId !== undefined && cf.token?.unwrap()) {
+        if (!/^[1-9][0-9]*$/.test(cf.parentFileId) || !Number.isSafeInteger(Number(cf.parentFileId))) {
+            throw new Error("curseforge-parent-file-id must be a positive integer.");
+        }
+        if (!cf.files?.length) {
+            throw new Error("Set curseforge-files explicitly to the missing attachments when using curseforge-parent-file-id.");
+        }
+    }
+}
+
 /**
  * Resolves the files that should be uploaded to the specified platform.
  *

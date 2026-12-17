@@ -1,6 +1,6 @@
 import { GameVersionProvider } from "@/games";
 import { MINECRAFT_VERSION_PROVIDER } from "@/games/minecraft";
-import { retry } from "@/utils/async-utils";
+import { retry, sleep } from "@/utils/async-utils";
 import { isHttpError } from "@/utils/errors";
 import { JavaVersion } from "@/utils/java";
 import { Fetch, HttpRequest, createFetch, simpleCache, throwOnError } from "@/utils/net";
@@ -121,41 +121,79 @@ export class CurseForgeUploadApiClient {
      * Creates a new version.
      *
      * @param version - The version data.
+     * @param onUploaded - Report each confirmed file in completion order.
      *
      * @returns The created version.
      */
-    async createVersion(version: CurseForgeVersionInit): Promise<CurseForgeVersion> {
-        const gameVersionIdVariants = await this.getGameVersionIdVariants(version);
-        let createdVersion = undefined as CurseForgeVersion;
-
+    async createVersion(
+        version: CurseForgeVersionInit,
+        onUploaded?: (file: CurseForgeFile) => void,
+    ): Promise<CurseForgeVersion> {
+        const parent = version.parent_file_id;
+        if (parent !== undefined && (!Number.isSafeInteger(parent) || parent <= 0)) {
+            throw new Error("Invalid CurseForge parent file ID.");
+        }
+        const gameVersionIdVariants = parent === undefined ? await this.getGameVersionIdVariants(version) : [[]];
         const files = (version.files || []).map(file => ({ file, isServerPack: false }))
             .concat((version.server_files || []).map(file => ({ file, isServerPack: true })));
 
-        for (const { file, isServerPack } of files) {
+        const upload = ({ file, isServerPack }: typeof files[number], primaryId?: number) => {
             const fileData: CurseForgeFileInit = {
                 version: isServerPack ? { ...version, name: undefined, is_server_pack: true } : version,
                 file,
                 game_versions: gameVersionIdVariants,
-                version_id: createdVersion?.id,
+                version_id: primaryId,
             };
+            let parentRetries = 0;
 
-            const uploadedFile = await retry(
+            return retry(
                 () => this.uploadFile(fileData),
-                { onError: error => tryHandleUploadError(error, fileData) }
+                { onError: error => tryHandleUploadError(error, fileData, async () => {
+                    if (parent !== undefined || primaryId === undefined || parentRetries >= 2) {
+                        return false;
+                    }
+                    await sleep(1000 * ++parentRetries);
+                    return true;
+                }) }
             );
+        };
 
-            if (!createdVersion) {
-                createdVersion = {
-                    id: uploadedFile.id,
-                    project_id: uploadedFile.project_id,
-                    name: uploadedFile.name,
-                    files: [],
-                };
-            }
-            createdVersion.files.push(uploadedFile);
+        if (parent === undefined && !version.files?.length) {
+            throw new Error("A CurseForge primary file is required.");
+        }
+        const primary = parent === undefined ? await upload(files[0]) : undefined;
+        const primaryId = primary?.id ?? parent;
+        const confirmed = primary ? [primary] : [];
+        if (primary) {
+            onUploaded?.(primary);
         }
 
-        return createdVersion;
+        const attachments = primary ? files.slice(1) : files;
+        const ids = new Set([primaryId]);
+        const results = await Promise.allSettled(attachments.map(async attachment => {
+            const file = await upload(attachment, primaryId);
+            if (ids.has(file.id)) {
+                throw new Error(`Duplicate CurseForge file ID ${file.id}.`);
+            }
+            ids.add(file.id);
+            onUploaded?.(file);
+            return file;
+        }));
+
+        // Drain every request before reporting failure; never let outer retries replay the batch.
+        const failures: string[] = [];
+        results.forEach((result, index) => {
+            if (result.status === "fulfilled") {
+                confirmed.push(result.value);
+            } else {
+                const { file } = attachments[index];
+                failures.push(`${typeof file === "string" ? file : file.name}: ${result.reason}`);
+            }
+        });
+        if (failures.length) {
+            throw new Error(`Partial CurseForge upload (parent ${primaryId}). ${confirmed.length}/${files.length} confirmed uploads. Failed: ${failures.join("; ")}`);
+        }
+        return { id: primaryId, project_id: version.project_id, name: primary?.name ?? version.name, files: confirmed };
     }
 
     /**
@@ -171,6 +209,9 @@ export class CurseForgeUploadApiClient {
 
         const response = await this._fetch(`/projects/${projectId}/upload-file`, HttpRequest.post().with(form));
         const id = (await response.json() as CurseForgeFile).id;
+        if (!Number.isSafeInteger(id) || id <= 0) {
+            throw new Error("CurseForge returned no valid file ID. Check the project before retrying.");
+        }
         return {
             id,
             name: form.metadata.displayName || form.file.name,
@@ -281,7 +322,7 @@ export class CurseForgeUploadApiClient {
  *
  * @returns A boolean indicating if the error was handled.
  */
-async function tryHandleUploadError(error: Error, file: CurseForgeFileInit): Promise<boolean> {
+async function tryHandleUploadError(error: Error, file: CurseForgeFileInit, onInvalidParent: () => Promise<boolean>): Promise<boolean> {
     if (!isHttpError(error)) {
         return false;
     }
@@ -289,6 +330,10 @@ async function tryHandleUploadError(error: Error, file: CurseForgeFileInit): Pro
     const errorObject = await error.response.json().catch(() => undefined);
     if (!isCurseForgeError(errorObject)) {
         return false;
+    }
+
+    if (error.response.status === 400 && errorObject.errorCode === 1012) {
+        return onInvalidParent();
     }
 
     if (isInvalidProjectSlugCurseForgeError(errorObject)) {

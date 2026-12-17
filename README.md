@@ -1,5 +1,32 @@
 ## game-publish
 
+### Recovering a partial CurseForge upload (SettingDust fork)
+
+For independent uploads in one step, use `fail-mode: skip` and `rollback: false`. An upload error is reported after the remaining platforms run. Input validation still happens before publishing. The default is fail-fast.
+
+The action waits for a valid primary file ID, then uploads all CurseForge attachments concurrently. Each confirmation logs the project, file ID, primary ID and elapsed time since the first confirmation. The final report preserves input order. A missing or duplicate ID or a failed upload fails the batch after all requests settle. Check the dashboard before retrying: a timeout can hide a successful upload.
+
+During normal publishing, HTTP 400 code 1012 retries only the rejected attachment after 1 and 2 seconds. Recovery runs use the supplied parent directly and do not retry an invalid parent. Neither mode automatically replays the batch after an attachment failure.
+
+To attach missing files to an existing main file, use these **step inputs** in a separate recovery run:
+
+```yaml
+with:
+  curseforge-id: ${{ inputs.project_id }}
+  curseforge-token: ${{ secrets.CURSEFORGE_TOKEN }}
+  curseforge-parent-file-id: ${{ inputs.primary_file_id }}
+  curseforge-files: |
+    build/libs/example-sources.jar
+  loaders: fabric
+  game-versions: 1.21.1
+  environment: client | server
+  rollback: false
+  retry-attempts: 1
+```
+
+Use the original project, loaders, environment and versions. Supply only the CurseForge token. List only missing attachments, never the primary or files already present. Omit `curseforge-server-files` unless a server pack is also missing. The action does not query remote membership or deduplicate prior runs. A parent ID requires explicit `curseforge-files`; global `files` cannot substitute. Omit the parent input entirely for normal releases.
+
+
 [![Version](https://img.shields.io/github/v/release/Xikaro/game-publish?sort=date&label=version)](https://github.com/Xikaro/game-publish/releases/latest)
 [![License](https://img.shields.io/github/license/Xikaro/game-publish?cacheSeconds=36000)](https://github.com/Xikaro/game-publish/blob/HEAD/LICENSE.md)
 

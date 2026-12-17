@@ -33,6 +33,9 @@ export interface CurseForgeVersion {
  * Options needed to create a new CurseForge version.
  */
 export interface CurseForgeVersionInit {
+    /** Existing primary file, for attachment-only uploads. */
+    parent_file_id?: number;
+
     /**
      * The name of this version.
      */

@@ -149,6 +149,11 @@ export interface McPublishInput {
         id?: string;
 
         /**
+         * Existing CurseForge main file ID. Upload only the explicit curseforge-files as attachments; never create a main file.
+         */
+        parentFileId?: string;
+
+        /**
          * Your CurseForge API token.
          */
         token?: SecureString;

@@ -131,6 +131,7 @@ export class CurseForgeUploader extends GenericPlatformUploader<CurseForgeUpload
     private async createVersion(request: CurseForgeUploadRequest, projectId: number, api: CurseForgeUploadApiClient, eternalApi: CurseForgeEternalApiClient): Promise<CurseForgeVersion> {
         const dependencies = await this.convertToCurseForgeDependencies(request.dependencies, eternalApi);
         const environments = CurseForgeEnvironmentType.fromLoaderEnvironmentType(request.environment || LoaderEnvironmentType.ALL);
+        let primaryConfirmedAt: number | undefined;
 
         return await api.createVersion({
             name: request.name,
@@ -142,9 +143,14 @@ export class CurseForgeUploader extends GenericPlatformUploader<CurseForgeUpload
             java_versions: request.java,
             loaders: request.loaders,
             files: request.files,
+            parent_file_id: request.parentFileId === undefined ? undefined : Number(request.parentFileId),
             server_files: request.serverFiles,
             dependencies,
             environments,
+        }, file => {
+            primaryConfirmedAt ??= performance.now();
+            const elapsed = Math.round(performance.now() - primaryConfirmedAt);
+            this._logger.info(`CurseForge project ${projectId}: ${file.name} (file ID ${file.id}, primary ID ${file.version_id}, +${elapsed} ms since first confirmation)`);
         });
     }
 
